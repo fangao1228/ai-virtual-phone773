@@ -129,6 +129,41 @@ function normalizeBaseUrl(baseUrl: string): string {
     .replace(/\/images$/i, "");
 }
 
+function isAgnesImageModel(model: string, baseUrl: string): boolean {
+  const haystack = `${model} ${baseUrl}`.toLowerCase();
+  return haystack.includes("agnes");
+}
+
+function isPublicHttpsUrl(value: string): boolean {
+  return /^https:\/\//i.test(value.trim());
+}
+
+async function uploadReferenceImageForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
+  const hosting = settings.imageHosting;
+  if (hosting?.provider !== "imgbb" || !hosting.imgbbApiKey.trim()) return null;
+  const converted = dataUrlToBlob(dataUrl);
+  if (!converted) return null;
+  const form = new FormData();
+  form.set("file", new File([converted.blob], `agnes-reference.${imageExtension(converted.mimeType)}`, { type: converted.mimeType }));
+  form.set("apiKey", hosting.imgbbApiKey.trim());
+  if (hosting.defaultExpirationSeconds > 0) form.set("expiration", String(hosting.defaultExpirationSeconds));
+  const res = await fetch("/api/image-hosting/imgbb", { method: "POST", body: form });
+  const data = await res.json().catch(() => ({})) as { url?: string; displayUrl?: string; error?: string };
+  if (!res.ok || !data.url && !data.displayUrl) {
+    throw new Error(data.error || `参考图托管失败 ${res.status}`);
+  }
+  return data.url || data.displayUrl || null;
+}
+
+async function getReferenceImageUrlForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
+  try {
+    return await uploadReferenceImageForAgnes(dataUrl, settings);
+  } catch (error) {
+    console.warn("Agnes reference image hosting failed", error);
+    return null;
+  }
+}
+
 function buildImageUrl(baseUrl: string, mode: "generations" | "edits"): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
@@ -331,12 +366,31 @@ async function generateImageDirect(params: {
   const { settings, prompt, referenceImageDataUrl, signal, proxyBaseUrl } = params;
   throwIfAborted(signal);
   const hasReference = Boolean(referenceImageDataUrl);
-  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, hasReference ? "edits" : "generations");
+  const agnesRefImage = isAgnesImageModel(settings.model, settings.baseUrl);
+  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, agnesRefImage && hasReference ? "generations" : hasReference ? "edits" : "generations");
   const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
   if (proxyBaseUrl) headers["x-upstream-base-url"] = normalizeBaseUrl(settings.baseUrl);
   let body: BodyInit;
 
-  if (hasReference) {
+  if (hasReference && agnesRefImage) {
+    headers["Content-Type"] = "application/json";
+    const directUrl = isPublicHttpsUrl(referenceImageDataUrl || "") ? referenceImageDataUrl.trim() : "";
+    const hostedUrl = directUrl ? null : await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings);
+    const referenceUrl = directUrl || hostedUrl;
+    if (!referenceUrl) {
+      throw new Error("Agnes 图生图需要公开 HTTPS 参考图链接；请配置 ImgBB 图片托管，或在角色参考图里使用可公开访问的图片地址。");
+    }
+    body = JSON.stringify({
+      model: settings.model,
+      prompt,
+      ...(settings.size && settings.size !== "auto" ? { size: settings.size } : {}),
+      ...(settings.quality && settings.quality !== "auto" ? { quality: settings.quality } : {}),
+      extra_body: {
+        image: [referenceUrl],
+        response_format: "url",
+      },
+    });
+  } else if (hasReference) {
     const converted = dataUrlToBlob(referenceImageDataUrl || "");
     if (!converted) throw new Error("参考图格式无效");
     const form = new FormData();

@@ -54,6 +54,22 @@ function normalizeBaseUrl(baseUrl: string): string {
     .replace(/\/images$/i, "");
 }
 
+function isAgnesImageModel(model: string, baseUrl: string): boolean {
+  const haystack = `${model} ${baseUrl}`.toLowerCase();
+  return haystack.includes("agnes");
+}
+
+function isPublicHttpsUrl(value: string): boolean {
+  return /^https:\/\//i.test(value.trim());
+}
+
+function dataUrlToPublicHostingUrl(dataUrl: string): string | null {
+  const match = /^data:([^;]+);base64,/.exec(dataUrl.trim());
+  if (!match) return null;
+  const mimeType = match[1] || "image/png";
+  return `${typeof window !== "undefined" ? window.location.origin : "https://localhost"}/api/image-hosting/blob?mime=${encodeURIComponent(mimeType)}`;
+}
+
 function buildImageUrl(baseUrl: string, mode: "generations" | "edits"): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
@@ -308,11 +324,31 @@ async function runImageGeneration(input: ImageGenerationRequest): Promise<{ stat
     if (!model) return { status: 400, body: { error: "缺少模型名" } };
     if (!prompt) return { status: 400, body: { error: "缺少提示词" } };
 
-    const url = buildImageUrl(baseUrl, hasReference ? "edits" : "generations");
+    const agnesRefImage = isAgnesImageModel(model, baseUrl);
+    const url = buildImageUrl(baseUrl, agnesRefImage && hasReference ? "generations" : hasReference ? "edits" : "generations");
     const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
     let body: BodyInit;
 
-    if (hasReference) {
+    if (hasReference && agnesRefImage) {
+      headers["Content-Type"] = "application/json";
+      const referenceInput = input.referenceImageDataUrl || "";
+      const directUrl = isPublicHttpsUrl(referenceInput) ? referenceInput.trim() : "";
+      const hostedUrl = directUrl ? null : dataUrlToPublicHostingUrl(referenceInput);
+      const referenceUrl = directUrl || hostedUrl;
+      if (!referenceUrl) {
+        return { status: 400, body: { error: "Agnes 图生图需要公开 HTTPS 参考图链接；当前参考图不是 dataURL，也未配置可转存的托管地址。" } };
+      }
+      body = JSON.stringify({
+        model,
+        prompt,
+        ...(input.size && input.size !== "auto" ? { size: input.size } : {}),
+        ...(input.quality && input.quality !== "auto" ? { quality: input.quality } : {}),
+        extra_body: {
+          image: [referenceUrl],
+          response_format: "url",
+        },
+      });
+    } else if (hasReference) {
       const converted = dataUrlToBlob(input.referenceImageDataUrl || "");
       if (!converted) return { status: 400, body: { error: "参考图格式无效" } };
       const form = new FormData();
