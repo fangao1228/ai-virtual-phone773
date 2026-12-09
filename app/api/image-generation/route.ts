@@ -87,7 +87,15 @@ async function resolveAgnesReferenceUrl(referenceInput: string, imgbbApiKey: str
   return await uploadAgnesReferenceToImgbb(referenceInput, imgbbApiKey);
 }
 
-function buildImageUrl(baseUrl: string, mode: "generations" | "edits"): string {
+function buildImageUrl(baseUrl: string, mode: "generations" | "edits", forceGenerations = false): string {
+  if (forceGenerations) {
+    const trimmed = baseUrl.trim().replace(/\/+$/, "");
+    if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
+      return trimmed.replace(/\/images\/(?:generations|edits)$/i, `/images/generations`);
+    }
+    if (/\/images$/i.test(trimmed)) return `${trimmed}/generations`;
+    return `${normalizeBaseUrl(trimmed)}/images/generations`;
+  }
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
     return trimmed.replace(/\/images\/(?:generations|edits)$/i, `/images/${mode}`);
@@ -342,7 +350,7 @@ async function runImageGeneration(input: ImageGenerationRequest): Promise<{ stat
     if (!prompt) return { status: 400, body: { error: "缺少提示词" } };
 
     const agnesRefImage = isAgnesImageModel(model, baseUrl);
-    const url = buildImageUrl(baseUrl, agnesRefImage ? "generations" : hasReference ? "edits" : "generations");
+    const url = buildImageUrl(baseUrl, agnesRefImage ? "generations" : hasReference ? "edits" : "generations", agnesRefImage);
     const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
     let body: BodyInit;
 

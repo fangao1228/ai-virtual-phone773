@@ -175,7 +175,15 @@ async function getReferenceImageUrlForAgnes(dataUrl: string, settings: ImageGene
   }
 }
 
-function buildImageUrl(baseUrl: string, mode: "generations" | "edits"): string {
+function buildImageUrl(baseUrl: string, mode: "generations" | "edits", forceGenerations = false): string {
+  if (forceGenerations) {
+    const trimmed = baseUrl.trim().replace(/\/+$/, "");
+    if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
+      return trimmed.replace(/\/images\/(?:generations|edits)$/i, `/images/generations`);
+    }
+    if (/\/images$/i.test(trimmed)) return `${trimmed}/generations`;
+    return `${normalizeBaseUrl(trimmed)}/images/generations`;
+  }
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (/\/images\/(?:generations|edits)$/i.test(trimmed)) {
     return trimmed.replace(/\/images\/(?:generations|edits)$/i, `/images/${mode}`);
@@ -378,7 +386,7 @@ async function generateImageDirect(params: {
   throwIfAborted(signal);
   const hasReference = Boolean(referenceImageDataUrl);
   const agnesRefImage = isAgnesImageModel(settings.model, settings.baseUrl);
-  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, agnesRefImage ? "generations" : hasReference ? "edits" : "generations");
+  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, agnesRefImage ? "generations" : hasReference ? "edits" : "generations", agnesRefImage);
   const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
   if (proxyBaseUrl) headers["x-upstream-base-url"] = normalizeBaseUrl(settings.baseUrl);
   let body: BodyInit;
