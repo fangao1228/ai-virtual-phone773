@@ -855,6 +855,8 @@ export async function generateImageFromConfiguredApi(params: {
   }
 
   // OpenAI 兼容模式：使用当前激活预设（旧配置由存储层迁移后仍保持兼容）
+  const openaiPresetForAgnes = settings.openaiPresets?.find(preset => preset.id === settings.activeOpenAiPresetId)
+    || settings.openaiPresets?.[0];
   const openaiSettings = openaiPresetForAgnes ? { ...settings, ...openaiPresetForAgnes } : settings;
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
@@ -862,8 +864,6 @@ export async function generateImageFromConfiguredApi(params: {
   const rawReferenceImageDataUrl = params.useReferenceImage && reference?.assetId
     ? await getChatImageFromIndexedDB(reference.assetId)
     : null;
-  const openaiPresetForAgnes = settings.openaiPresets?.find(preset => preset.id === settings.activeOpenAiPresetId)
-    || settings.openaiPresets?.[0];
   throwIfAborted(params.signal);
   const referenceImageDataUrl = rawReferenceImageDataUrl
     ? await normalizeReferenceImageForEdit(rawReferenceImageDataUrl)
