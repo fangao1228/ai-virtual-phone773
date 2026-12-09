@@ -25,6 +25,7 @@ type ImageGenerationRequest = {
   size?: string;
   quality?: string;
   referenceImageDataUrl?: string;
+  imgbbApiKey?: string;
   // NovelAI 专属参数
   negativePrompt?: string;
   steps?: number;
@@ -63,11 +64,26 @@ function isPublicHttpsUrl(value: string): boolean {
   return /^https:\/\//i.test(value.trim());
 }
 
-function dataUrlToPublicHostingUrl(dataUrl: string): string | null {
-  const match = /^data:([^;]+);base64,/.exec(dataUrl.trim());
-  if (!match) return null;
-  const mimeType = match[1] || "image/png";
-  return `${typeof window !== "undefined" ? window.location.origin : "https://localhost"}/api/image-hosting/blob?mime=${encodeURIComponent(mimeType)}`;
+async function uploadAgnesReferenceToImgbb(dataUrl: string, imgbbApiKey: string): Promise<string | null> {
+  const converted = dataUrlToBlob(dataUrl);
+  if (!converted) return null;
+  const form = new FormData();
+  form.set("file", new File([converted.blob], `agnes-reference.png`, { type: converted.mimeType }));
+  form.set("apiKey", imgbbApiKey.trim());
+  const res = await fetch("/api/image-hosting/imgbb", { method: "POST", body: form });
+  const data = await res.json().catch(() => ({})) as { url?: string; displayUrl?: string; error?: string };
+  if (!res.ok || (!data.url && !data.displayUrl)) {
+    throw new Error(data.error || `ImgBB 上传失败 ${res.status}`);
+  }
+  return data.url || data.displayUrl || null;
+}
+
+async function resolveAgnesReferenceUrl(referenceInput: string, imgbbApiKey: string): Promise<string | null> {
+  const directUrl = isPublicHttpsUrl(referenceInput) ? referenceInput.trim() : "";
+  if (directUrl) return directUrl;
+  const isDataUrl = /^data:image\/\w+;base64,/.test(referenceInput.trim());
+  if (!isDataUrl || !imgbbApiKey.trim()) return null;
+  return await uploadAgnesReferenceToImgbb(referenceInput, imgbbApiKey);
 }
 
 function buildImageUrl(baseUrl: string, mode: "generations" | "edits"): string {
@@ -332,11 +348,17 @@ async function runImageGeneration(input: ImageGenerationRequest): Promise<{ stat
     if (agnesRefImage) {
       headers["Content-Type"] = "application/json";
       const referenceInput = input.referenceImageDataUrl || "";
-      const directUrl = hasReference && isPublicHttpsUrl(referenceInput) ? referenceInput.trim() : "";
-      const hostedUrl = hasReference && !directUrl ? dataUrlToPublicHostingUrl(referenceInput) : null;
-      const referenceUrl = directUrl || hostedUrl;
+      let referenceUrl: string | null = null;
+      if (hasReference) {
+        try {
+          referenceUrl = await resolveAgnesReferenceUrl(referenceInput, input.imgbbApiKey || "");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { status: 502, body: { error: `Agnes 参考图转公开链接失败：${message}` } };
+        }
+      }
       if (hasReference && !referenceUrl) {
-        return { status: 400, body: { error: "Agnes 图生图需要公开 HTTPS 参考图链接；当前参考图不是 dataURL，也未配置可转存的托管地址。" } };
+        return { status: 400, body: { error: "Agnes 图生图需要公开 HTTPS 参考图链接；请在生图设置里配置 ImgBB API Key，或直接在参考图中提供公开 https 链接。" } };
       }
       body = JSON.stringify({
         model,

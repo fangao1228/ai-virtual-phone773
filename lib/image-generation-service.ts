@@ -138,29 +138,35 @@ function isPublicHttpsUrl(value: string): boolean {
   return /^https:\/\//i.test(value.trim());
 }
 
-async function uploadReferenceImageForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
+function isImgbbConfigured(settings: ImageGenerationSettings): boolean {
   const hosting = settings.imageHosting;
-  if (hosting?.provider !== "imgbb" || !hosting.imgbbApiKey.trim()) return null;
+  return hosting?.provider === "imgbb" && Boolean(hosting.imgbbApiKey?.trim());
+}
+
+async function uploadReferenceImageForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
+  if (!isImgbbConfigured(settings)) return null;
   const converted = dataUrlToBlob(dataUrl);
   if (!converted) return null;
   const form = new FormData();
   form.set("file", new File([converted.blob], `agnes-reference.${imageExtension(converted.mimeType)}`, { type: converted.mimeType }));
-  form.set("apiKey", hosting.imgbbApiKey.trim());
-  if (hosting.defaultExpirationSeconds > 0) form.set("expiration", String(hosting.defaultExpirationSeconds));
+  form.set("apiKey", settings.imageHosting.imgbbApiKey.trim());
+  if (settings.imageHosting.defaultExpirationSeconds > 0) form.set("expiration", String(settings.imageHosting.defaultExpirationSeconds));
   const res = await fetch("/api/image-hosting/imgbb", { method: "POST", body: form });
   const data = await res.json().catch(() => ({})) as { url?: string; displayUrl?: string; error?: string };
-  if (!res.ok || !data.url && !data.displayUrl) {
+  if (!res.ok || (!data.url && !data.displayUrl)) {
     throw new Error(data.error || `参考图托管失败 ${res.status}`);
   }
   return data.url || data.displayUrl || null;
 }
 
 async function getReferenceImageUrlForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
+  if (!isImgbbConfigured(settings)) {
+    return null;
+  }
   try {
     return await uploadReferenceImageForAgnes(dataUrl, settings);
   } catch (error) {
-    console.warn("Agnes reference image hosting failed", error);
-    return null;
+    throw error;
   }
 }
 
@@ -379,7 +385,9 @@ async function generateImageDirect(params: {
     const hostedUrl = hasReference && !directUrl ? await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings) : null;
     const referenceUrl = directUrl || hostedUrl;
     if (hasReference && !referenceUrl) {
-      throw new Error("Agnes 图生图需要公开 HTTPS 参考图链接；请配置 ImgBB 图片托管，或在角色参考图里使用可公开访问的图片地址。");
+      throw new Error(isImgbbConfigured(settings)
+        ? "Agnes 参考图自动托管失败，请检查 ImgBB API Key 或网络后重试。"
+        : "Agnes 图生图需要公开 HTTPS 参考图链接；请先在生图设置里配置 ImgBB API Key，或在角色参考图里使用可公开访问的图片地址。");
     }
     body = JSON.stringify({
       model: settings.model,
@@ -507,6 +515,7 @@ async function generateImageViaServer(params: {
         size: settings.size,
         quality: settings.quality,
         referenceImageDataUrl: referenceImageDataUrl || undefined,
+        imgbbApiKey: settings.imageHosting?.provider === "imgbb" ? settings.imageHosting.imgbbApiKey : undefined,
       }),
     });
     throwIfAborted(signal);
@@ -831,15 +840,15 @@ export async function generateImageFromConfiguredApi(params: {
   }
 
   // OpenAI 兼容模式：使用当前激活预设（旧配置由存储层迁移后仍保持兼容）
-  const openaiPreset = settings.openaiPresets?.find(preset => preset.id === settings.activeOpenAiPresetId)
-    || settings.openaiPresets?.[0];
-  const openaiSettings = openaiPreset ? { ...settings, ...openaiPreset } : settings;
+  const openaiSettings = openaiPresetForAgnes ? { ...settings, ...openaiPresetForAgnes } : settings;
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
   const reference = params.characterId ? settings.characterReferences[params.characterId] : undefined;
   const rawReferenceImageDataUrl = params.useReferenceImage && reference?.assetId
     ? await getChatImageFromIndexedDB(reference.assetId)
     : null;
+  const openaiPresetForAgnes = settings.openaiPresets?.find(preset => preset.id === settings.activeOpenAiPresetId)
+    || settings.openaiPresets?.[0];
   throwIfAborted(params.signal);
   const referenceImageDataUrl = rawReferenceImageDataUrl
     ? await normalizeReferenceImageForEdit(rawReferenceImageDataUrl)
