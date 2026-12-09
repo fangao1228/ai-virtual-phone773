@@ -131,7 +131,7 @@ function normalizeBaseUrl(baseUrl: string): string {
 
 function isAgnesImageModel(model: string, baseUrl: string): boolean {
   const haystack = `${model} ${baseUrl}`.toLowerCase();
-  return haystack.includes("agnes");
+  return haystack.includes("agnes") || haystack.includes("api.agnes-ai");
 }
 
 function isPublicHttpsUrl(value: string): boolean {
@@ -367,17 +367,18 @@ async function generateImageDirect(params: {
   throwIfAborted(signal);
   const hasReference = Boolean(referenceImageDataUrl);
   const agnesRefImage = isAgnesImageModel(settings.model, settings.baseUrl);
-  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, agnesRefImage && hasReference ? "generations" : hasReference ? "edits" : "generations");
+  const useAgnesGenerationsPath = agnesRefImage && (hasReference || true);
+  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, useAgnesGenerationsPath ? "generations" : hasReference ? "edits" : "generations");
   const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
   if (proxyBaseUrl) headers["x-upstream-base-url"] = normalizeBaseUrl(settings.baseUrl);
   let body: BodyInit;
 
-  if (hasReference && agnesRefImage) {
+  if (agnesRefImage) {
     headers["Content-Type"] = "application/json";
-    const directUrl = isPublicHttpsUrl(referenceImageDataUrl || "") ? referenceImageDataUrl.trim() : "";
-    const hostedUrl = directUrl ? null : await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings);
+    const directUrl = hasReference && isPublicHttpsUrl(referenceImageDataUrl || "") ? referenceImageDataUrl.trim() : "";
+    const hostedUrl = hasReference && !directUrl ? await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings) : null;
     const referenceUrl = directUrl || hostedUrl;
-    if (!referenceUrl) {
+    if (hasReference && !referenceUrl) {
       throw new Error("Agnes 图生图需要公开 HTTPS 参考图链接；请配置 ImgBB 图片托管，或在角色参考图里使用可公开访问的图片地址。");
     }
     body = JSON.stringify({
@@ -385,10 +386,12 @@ async function generateImageDirect(params: {
       prompt,
       ...(settings.size && settings.size !== "auto" ? { size: settings.size } : {}),
       ...(settings.quality && settings.quality !== "auto" ? { quality: settings.quality } : {}),
-      extra_body: {
-        image: [referenceUrl],
-        response_format: "url",
-      },
+      ...(hasReference && referenceUrl ? {
+        extra_body: {
+          image: [referenceUrl],
+          response_format: "url",
+        },
+      } : {}),
     });
   } else if (hasReference) {
     const converted = dataUrlToBlob(referenceImageDataUrl || "");
