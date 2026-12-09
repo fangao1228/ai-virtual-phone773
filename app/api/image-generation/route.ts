@@ -82,7 +82,8 @@ async function resolveAgnesReferenceUrl(referenceInput: string, imgbbApiKey: str
   const directUrl = isPublicHttpsUrl(referenceInput) ? referenceInput.trim() : "";
   if (directUrl) return directUrl;
   const isDataUrl = /^data:image\/\w+;base64,/.test(referenceInput.trim());
-  if (!isDataUrl || !imgbbApiKey.trim()) return null;
+  if (!isDataUrl) return null;
+  if (!imgbbApiKey.trim()) return null;
   return await uploadAgnesReferenceToImgbb(referenceInput, imgbbApiKey);
 }
 
@@ -358,12 +359,14 @@ async function runImageGeneration(input: ImageGenerationRequest): Promise<{ stat
         }
       }
       if (hasReference && !referenceUrl) {
-        return { status: 400, body: { error: "Agnes 图生图需要公开 HTTPS 参考图链接；请在生图设置里配置 ImgBB API Key，或直接在参考图中提供公开 https 链接。" } };
+        return { status: 400, body: { error: "Agnes 图生图需要公开 HTTPS 参考图链接；请在生图设置里配置 ImgBB API Key，或直接把参考图换成可公开访问的 https 图片地址。" } };
       }
+      const ratio = input.size === "1024x1536" ? "9:16" : input.size === "1536x1024" ? "16:9" : input.size === "1024x1024" ? "1:1" : "9:16";
       body = JSON.stringify({
         model,
         prompt,
         ...(input.size && input.size !== "auto" ? { size: input.size } : {}),
+        ratio,
         ...(input.quality && input.quality !== "auto" ? { quality: input.quality } : {}),
         ...(hasReference && referenceUrl ? {
           extra_body: {

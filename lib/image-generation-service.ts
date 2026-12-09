@@ -140,7 +140,12 @@ function isPublicHttpsUrl(value: string): boolean {
 
 function isImgbbConfigured(settings: ImageGenerationSettings): boolean {
   const hosting = settings.imageHosting;
-  return hosting?.provider === "imgbb" && Boolean(hosting.imgbbApiKey?.trim());
+  if (hosting?.provider === "imgbb" && hosting.imgbbApiKey?.trim()) return true;
+  return Boolean((settings as { imgbbApiKey?: string }).imgbbApiKey?.trim());
+}
+
+function getImgbbApiKeyForAgnes(settings: ImageGenerationSettings): string {
+  return settings.imageHosting?.imgbbApiKey?.trim() || (settings as { imgbbApiKey?: string }).imgbbApiKey?.trim() || "";
 }
 
 async function uploadReferenceImageForAgnes(dataUrl: string, settings: ImageGenerationSettings): Promise<string | null> {
@@ -149,8 +154,8 @@ async function uploadReferenceImageForAgnes(dataUrl: string, settings: ImageGene
   if (!converted) return null;
   const form = new FormData();
   form.set("file", new File([converted.blob], `agnes-reference.${imageExtension(converted.mimeType)}`, { type: converted.mimeType }));
-  form.set("apiKey", settings.imageHosting.imgbbApiKey.trim());
-  if (settings.imageHosting.defaultExpirationSeconds > 0) form.set("expiration", String(settings.imageHosting.defaultExpirationSeconds));
+  form.set("apiKey", getImgbbApiKeyForAgnes(settings));
+  if (settings.imageHosting?.defaultExpirationSeconds > 0) form.set("expiration", String(settings.imageHosting.defaultExpirationSeconds));
   const res = await fetch("/api/image-hosting/imgbb", { method: "POST", body: form });
   const data = await res.json().catch(() => ({})) as { url?: string; displayUrl?: string; error?: string };
   if (!res.ok || (!data.url && !data.displayUrl)) {
@@ -373,8 +378,7 @@ async function generateImageDirect(params: {
   throwIfAborted(signal);
   const hasReference = Boolean(referenceImageDataUrl);
   const agnesRefImage = isAgnesImageModel(settings.model, settings.baseUrl);
-  const useAgnesGenerationsPath = agnesRefImage && (hasReference || true);
-  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, useAgnesGenerationsPath ? "generations" : hasReference ? "edits" : "generations");
+  const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, agnesRefImage ? "generations" : hasReference ? "edits" : "generations");
   const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
   if (proxyBaseUrl) headers["x-upstream-base-url"] = normalizeBaseUrl(settings.baseUrl);
   let body: BodyInit;
@@ -382,17 +386,28 @@ async function generateImageDirect(params: {
   if (agnesRefImage) {
     headers["Content-Type"] = "application/json";
     const directUrl = hasReference && isPublicHttpsUrl(referenceImageDataUrl || "") ? referenceImageDataUrl.trim() : "";
-    const hostedUrl = hasReference && !directUrl ? await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings) : null;
-    const referenceUrl = directUrl || hostedUrl;
+    let referenceUrl = directUrl;
+    if (hasReference && !referenceUrl) {
+      try {
+        referenceUrl = await getReferenceImageUrlForAgnes(referenceImageDataUrl || "", settings);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(isImgbbConfigured(settings)
+          ? `Agnes 参考图自动托管失败：${message}`
+          : "Agnes 图生图需要公开 HTTPS 参考图链接；请先在生图设置里配置 ImgBB API Key，或在角色参考图里使用可公开访问的图片地址。");
+      }
+    }
     if (hasReference && !referenceUrl) {
       throw new Error(isImgbbConfigured(settings)
         ? "Agnes 参考图自动托管失败，请检查 ImgBB API Key 或网络后重试。"
         : "Agnes 图生图需要公开 HTTPS 参考图链接；请先在生图设置里配置 ImgBB API Key，或在角色参考图里使用可公开访问的图片地址。");
     }
+    const ratio = settings.size === "1024x1536" ? "9:16" : settings.size === "1536x1024" ? "16:9" : settings.size === "1024x1024" ? "1:1" : "9:16";
     body = JSON.stringify({
       model: settings.model,
       prompt,
       ...(settings.size && settings.size !== "auto" ? { size: settings.size } : {}),
+      ratio,
       ...(settings.quality && settings.quality !== "auto" ? { quality: settings.quality } : {}),
       ...(hasReference && referenceUrl ? {
         extra_body: {
@@ -515,7 +530,7 @@ async function generateImageViaServer(params: {
         size: settings.size,
         quality: settings.quality,
         referenceImageDataUrl: referenceImageDataUrl || undefined,
-        imgbbApiKey: settings.imageHosting?.provider === "imgbb" ? settings.imageHosting.imgbbApiKey : undefined,
+        imgbbApiKey: getImgbbApiKeyForAgnes(settings) || undefined,
       }),
     });
     throwIfAborted(signal);
